@@ -36,7 +36,6 @@ class MvpBannerMatcher:
     def __init__(self, expected_name):
         self.name = _text(expected_name)
         self.marker_at = self.last_name_at = None
-        self.hits = 0
         self.fired = False
 
     def observe(self, lines, now):
@@ -44,17 +43,13 @@ class MvpBannerMatcher:
             return False
         lines = [_text(line) for line in lines]
         names = [i for i, line in enumerate(lines) if line == self.name]
+        if names:
+            self.last_name_at = now
         paired = any(name == i+1 for i, line in enumerate(lines) if _mvp_label(line) for name in names)
         if paired:
             self.marker_at = now
-        if not names or self.marker_at is None or not 0 <= now-self.marker_at <= .75:
-            self.hits = 0
-            return False
-        if self.last_name_at is None or not 0 <= now-self.last_name_at <= .75:
-            self.hits = 0
-        self.last_name_at = now
-        self.hits += 1
-        if self.hits >= 2:
+            # Both label and exact winner name are already present in this
+            # frame. Waiting for another OCR hit can discard the real award.
             self.fired = True
             return True
         return False

@@ -109,15 +109,17 @@ class MvpBannerMatcherTests(unittest.TestCase):
     def setUp(self):
         self.matcher = MvpBannerMatcher('测试玩家')
 
-    def test_tag_and_exact_name_need_two_observations(self):
+    def test_tag_and_exact_name_in_one_frame_confirm_once(self):
         lines = ['回合王牌 MVP', '测 试 玩 家', 'Artist - Song']
-        self.assertFalse(self.matcher.observe(lines, 100.))
-        self.assertTrue(self.matcher.observe(lines, 100.2))
+        self.assertTrue(self.matcher.observe(lines, 100.))
+        self.assertFalse(self.matcher.observe(lines, 100.2))
         self.assertFalse(self.matcher.observe(lines, 100.4))
 
-    def test_brief_tag_ocr_loss_does_not_discard_confirmed_name(self):
-        self.assertFalse(self.matcher.observe(['回 合 + 牌 MVP', '测试玩家'], 100.))
-        self.assertTrue(self.matcher.observe(['回0+胆習卯', '测试玩家'], 100.2))
+    def test_sparse_valid_pair_does_not_wait_for_a_second_successful_read(self):
+        observations = [([], 100.), (['回 合 + 牌 MVP', '测试玩家'], 100.2),
+                        ([], 101.1), (['回0+胆習卯', '测试玩家'], 101.4)]
+        self.assertEqual([self.matcher.observe(lines, now) for lines, now in observations],
+                         [False, True, False, False])
 
     def test_other_player_and_partial_name_are_not_our_mvp(self):
         for name in ('其他玩家', '测试玩家2', '战队测试玩家', '测试'):
@@ -140,7 +142,7 @@ class MvpBannerMatcherTests(unittest.TestCase):
         self.assertFalse(self.matcher.observe(lines, 100.2))
 
     def test_old_marker_cannot_confirm_later_unrelated_text(self):
-        self.assertFalse(self.matcher.observe(['MVP', '测试玩家'], 100.))
+        self.assertFalse(self.matcher.observe(['MVP'], 100.))
         self.assertFalse(self.matcher.observe(['测试玩家'], 102.))
 
     def test_own_name_is_cached_even_if_match_statistics_are_temporarily_missing(self):
@@ -212,7 +214,7 @@ class MvpMonitorWorkerTests(unittest.TestCase):
     def test_cleared_context_discards_inflight_ocr_result(self):
         entered, release = threading.Event(), threading.Event()
         def read():
-            if self.reader.calls == 2:
+            if self.reader.calls == 1:
                 entered.set(); release.wait(1)
             return ['MVP', '测试玩家']
         self.read_lines = read
