@@ -10,6 +10,7 @@ from .music_box_library import MusicKitLibrary, event_options, validate_clip
 from .music_box_player import MusicBoxPlayer
 from .music_bomb_visual import BombVisualMonitor
 from .music_round_clock import RoundClockMonitor
+from .music_mvp_visual import MvpVisualMonitor
 
 DEFAULT_SETTINGS = {'enabled': False, 'volume': 50, 'selected_kit': '',
                     'estimate_timers': True, 'bomb_seconds': 40, 'c4_warning_lead_ms': 500,
@@ -67,6 +68,7 @@ class MusicBoxController(QObject):
         self._bomb_input_signature = None
         self._team_state_signature = None
         self._mvp_signature = None
+        self._mvp_visual_key = None
         self._pause_watch_signature = None
         self.kit = None
         self.previewing = False
@@ -102,6 +104,9 @@ class MusicBoxController(QObject):
         if hasattr(self.clock_monitor, 'game_visibility_changed'):
             self.clock_monitor.game_visibility_changed.connect(self._on_game_visibility)
         self.clock_monitor.status_changed.connect(lambda text: self.diagnostic.emit('music_round_clock_status', {'status': text}))
+        self.mvp_monitor = MvpVisualMonitor(self)
+        self.mvp_monitor.detected.connect(self._on_visual_mvp)
+        self.mvp_monitor.diagnostic.connect(self.diagnostic)
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self._save)
@@ -139,6 +144,7 @@ class MusicBoxController(QObject):
             self.settings['selected_kit'] = selected_id
             self._queue_save()
         self.changed.emit()
+        self._update_mvp_context()
 
     def select_kit(self, kit_id):
         self.stop()
@@ -148,6 +154,7 @@ class MusicBoxController(QObject):
         self._queue_save()
         if self.enabled:
             self._resume_music()
+        self._update_mvp_context()
         self.changed.emit()
 
     def set_enabled(self, enabled):
@@ -168,10 +175,35 @@ class MusicBoxController(QObject):
         if self.enabled and not self._closed:
             self.visual_monitor.start()
             self.clock_monitor.start()
+            self.mvp_monitor.start()
         else:
             self.visual_monitor.stop()
             self.clock_monitor.stop()
+            self.mvp_monitor.stop()
         self._update_clock_context()
+        self._update_mvp_context()
+
+    def _update_mvp_context(self):
+        active = (self.enabled and not self._closed and self.engine.phase == 'over'
+                  and self.engine.round_result in ('round_won', 'round_lost') and not self.engine.mvp_awarded
+                  and (self.engine.mvp_source == '' or self.engine.health == 0)
+                  and bool(self.kit and self.kit['tracks'].get('mvp')))
+        key = self.engine.map_name, self.engine.round_number, self.engine.local_id, self.engine.local_name
+        next_key = key if active and self.engine.local_name else None
+        if self._mvp_visual_key != next_key:
+            self.diagnostic.emit('music_mvp_watch', {'active': next_key is not None})
+        self._mvp_visual_key = next_key
+        self.mvp_monitor.set_context(key, self.engine.local_name, active, self._last_gsi)
+
+    def _on_visual_mvp(self, key, observed_at):
+        if self._closed or not self.enabled or key != self._mvp_visual_key:
+            return
+        cue = self.engine.confirm_mvp_visual(observed_at)
+        if cue:
+            self._update_mvp_context()
+            self.diagnostic.emit('music_mvp_visual', {'capture_to_ui_ms': round((time.monotonic()-observed_at)*1000, 1)})
+            if not self.previewing and not self._team_menu_open:
+                self._play_cue(cue)
 
     def _update_clock_context(self):
         key = self.engine.map_name, self.engine.round_number
@@ -380,6 +412,7 @@ class MusicBoxController(QObject):
             self.error.emit(str(exc))
 
     def _update_visual_context(self, state=None):
+        self._update_mvp_context()
         player = object_node((state or {}).get('player'))
         flashed = number(object_node(player.get('state')).get('flashed'))
         confirmed = self.engine.bomb_state in ('planted', 'defusing')
@@ -461,12 +494,14 @@ class MusicBoxController(QObject):
         map_info = object_node(state.get('map'))
         observing_other = bool(self.engine.local_id and player.get('steamid')
                                and str(player['steamid']) != self.engine.local_id)
-        mvp_signature = (self.engine.mvp_source, self.engine.mvps, observing_other, self.engine.phase)
+        mvp_signature = (self.engine.mvp_source, self.engine.mvps, observing_other, self.engine.phase,
+                         bool(self.engine.local_name), self.engine.mvp_awarded)
         if mvp_signature != self._mvp_signature:
             self._mvp_signature = mvp_signature
             self.diagnostic.emit('music_mvp_state', {
                 'source': self.engine.mvp_source or 'unavailable', 'local_mvps': self.engine.mvps,
                 'observing_other': observing_other, 'round_phase': self.engine.phase,
+                'local_name_available': bool(self.engine.local_name), 'award_confirmed': self.engine.mvp_awarded,
                 'triggered': bool(cue and cue.event == 'mvp')})
         team_state = (self.engine.map_name, map_info.get('phase'), self.engine.phase,
                       player.get('activity'), player.get('team'), self.engine.selecting_team,
@@ -863,6 +898,7 @@ class MusicBoxController(QObject):
         self._clear_playback_protection()
         self.visual_monitor.stop()
         self.clock_monitor.stop()
+        self.mvp_monitor.stop()
         self.tick_timer.stop()
         if self.save_timer.isActive():
             self.save_timer.stop()

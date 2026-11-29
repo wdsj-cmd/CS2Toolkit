@@ -88,6 +88,8 @@ class MusicEventEngine:
         self.health = None
         self.mvps = None
         self.mvp_source = ''
+        self.local_name = ''
+        self.mvp_awarded = False
         self.bomb_state = ''
         self.local_id = ''
         self.planting_player = ''
@@ -120,7 +122,18 @@ class MusicEventEngine:
 
     def _emit(self, event, now, round_result=''):
         self.current_cue = MusicCue(event, now, round_result)
+        if event == 'mvp':
+            self.mvp_awarded = True
         return self.current_cue
+
+    def confirm_mvp_visual(self, observed_at):
+        now, observed_at = self.clock(), number(observed_at)
+        if (observed_at is None or not 0 <= now-observed_at <= .75
+                or self.phase != 'over' or self.mvp_awarded or not self.local_id or not self.local_name
+                or self.round_result not in ('round_won', 'round_lost')
+                or self.last_update is None or not 0 <= now-self.last_update <= 3):
+            return None
+        return self._emit('mvp', now, self.round_result)
 
     def confirm_bomb_visual(self, observed_at):
         observed_at = number(observed_at)
@@ -156,6 +169,7 @@ class MusicEventEngine:
         if map_name:
             self.map_name = map_name
         previous_phase, previous_result, previous_round = self.phase, self.round_result, self.round_number
+        previous_mvp_awarded = self.mvp_awarded
         round_number = map_info.get('round')
         if round_number is not None and round_number != self.round_number:
             self.round_paused = False
@@ -190,20 +204,26 @@ class MusicEventEngine:
         # takes precedence, including a delayed final MVP counter update.
         if map_info.get('phase') == 'gameover':
             phase = 'over'
+        if phase in ('freezetime', 'live') and phase != previous_phase:
+            self.mvp_awarded = False
         # Without a local scoreboard while dead, our counter can first return
         # on respawn. Only that first adjacent preparation packet may catch up.
         old_round, new_round = number(previous_round), number(round_number)
         late_result = previous_result if (
-            phase == 'freezetime' and previous_phase == 'over' and previous_result
+            phase == 'freezetime' and previous_phase == 'over' and previous_result and not previous_mvp_awarded
             and old_round is not None and new_round in (old_round, old_round + 1)) else ''
         activity = player.get('activity', '')
         provider_id = str(object_node(state.get('provider')).get('steamid') or '')
         if provider_id:
             if self.local_id and provider_id != self.local_id:
                 self.mvps = None
+                self.local_name = ''
+                self.mvp_awarded = False
             self.local_id = provider_id
         player_id = str(player.get('steamid') or '')
         local_identity = bool(self.local_id and player_id == self.local_id)
+        if local_identity and isinstance(player.get('name'), str) and player['name'].strip():
+            self.local_name = player['name']
         local = (not self.local_id or not player_id or local_identity)
         local = local and player.get('spectarget') in (None, 0, '0', -1, '-1', '', self.local_id) and activity != 'spectating'
         if local and player.get('team') in ('T', 'CT'):
@@ -221,6 +241,8 @@ class MusicEventEngine:
             self.mvp_source = 'allplayers' if mvps is not None else ''
         if stats_player.get('team') in ('T', 'CT'):
             self.team = stats_player['team']
+        if isinstance(stats_player.get('name'), str) and stats_player['name'].strip():
+            self.local_name = stats_player['name']
         raw_bomb_state = bomb.get('state', '')
         round_bomb_state = round_info.get('bomb', '')
         bomb_state = raw_bomb_state or round_bomb_state
@@ -326,6 +348,8 @@ class MusicEventEngine:
             self.selecting_team = self.team_selection_done = False
             self.health = self.mvps = None
             self.mvp_source = ''
+            self.local_name = ''
+            self.mvp_awarded = False
             self.round_deadline = self.bomb_deadline = None
             self._bomb_pause_seconds = 0
             self.round_clock_source = ''
@@ -391,6 +415,7 @@ class MusicEventEngine:
                     if not (self.phase == 'over' and self.current_cue and self.current_cue.event == 'mvp'):
                         candidates.append(self.round_result)
             if (mvps is not None and self.mvps is not None and mvps > self.mvps
+                    and not self.mvp_awarded
                     and (phase == 'over' or not phase and self.phase == 'over' or late_result)):
                 candidates.append('mvp')
             if health is not None:
