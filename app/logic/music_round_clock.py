@@ -255,7 +255,7 @@ class WindowsClockReader:
                 self._com.RoUninitialize()
             raise
 
-    async def _recognize(self, image, transformation=Qt.SmoothTransformation, lines=False):
+    async def _recognize(self, image, transformation=Qt.SmoothTransformation):
         from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap
         from winrt.windows.storage.streams import DataWriter
         scaled = image.scaled(image.width() * self.scale, image.height() * self.scale, Qt.IgnoreAspectRatio, transformation)
@@ -268,17 +268,12 @@ class WindowsClockReader:
             scaled.width(), scaled.height(), BitmapAlphaMode.IGNORE)
         try:
             result = await self.engine.recognize_async(bitmap)
-            if lines:
-                return [line.text for line in result.lines]
             return result.text
         finally:
             bitmap.close()
 
     def read(self, image, transformation=Qt.SmoothTransformation):
         return self.loop.run_until_complete(self._recognize(image, transformation))
-
-    def read_lines(self, image):
-        return self.loop.run_until_complete(self._recognize(image, lines=True))
 
     def read_pause_clock(self, image):
         text = self.read(image)
